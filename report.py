@@ -162,7 +162,7 @@ def create_pdf(s, start, tips, explain):
                 KeepTogether(chart(c["net_pnl"], list(range(1, len(c) + 1)), "Net P&L per trade")), room=300)
         section("Trade outcomes", pie([("Wins", s["wins"]), ("Losses", s["losses"]),
                 ("Flat", s["count"] - s["wins"] - s["losses"])], "Wins, losses and flat trades"),
-                table([["Exit result", "Trades"]] + [[k, int(v)] for k, v in d["exits"].items()]), room=230)
+                KeepTogether(table([["Exit result", "Trades"]] + [[k, int(v)] for k, v in d["exits"].items()])), room=360)
         section("Statistics explained", table([["Statistic", "Value", "What it means"]] +
                 [[k, v, explain[k]] for k, v in d["values"].items()], [90, 70, CW - 160]), room=250)
         breakdown = []
@@ -196,7 +196,7 @@ def create_pptx(s, start, tips, explain):
     from pptx import Presentation
     from pptx.chart.data import CategoryChartData
     from pptx.dml.color import RGBColor
-    from pptx.enum.chart import XL_CHART_TYPE as CT
+    from pptx.enum.chart import XL_CHART_TYPE as CT, XL_TICK_LABEL_POSITION
     from pptx.util import Inches, Pt
 
     navy, teal, white = RGBColor(11, 31, 51), RGBColor(13, 148, 136), RGBColor(255, 255, 255)
@@ -236,8 +236,14 @@ def create_pptx(s, start, tips, explain):
         ch.chart_title.text_frame.text = title
         ch.has_legend = kind == CT.DOUGHNUT
         series = ch.plots[0].series[0]
+        if kind != CT.DOUGHNUT:  # keep axis labels below negative bars
+            ch.category_axis.tick_label_position = XL_TICK_LABEL_POSITION.LOW
         if kind == CT.DOUGHNUT:
             ch.legend.include_in_layout = False
+            for i, color in enumerate([RGBColor(22, 163, 74), RGBColor(220, 38, 38), RGBColor(148, 163, 184)]):
+                fill = series.points[i].format.fill
+                fill.solid()
+                fill.fore_color.rgb = color
         elif kind == CT.LINE:
             series.smooth = False
             series.format.line.color.rgb = teal
