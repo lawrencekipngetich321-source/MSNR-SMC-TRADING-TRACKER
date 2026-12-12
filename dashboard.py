@@ -133,7 +133,16 @@ def render(df, analytics, base):
     k[1].metric("Average win / loss", f"{money(wins.mean() if len(wins) else 0)} / {money(-losses.mean() if len(losses) else 0)}")
     k[2].metric("Max drawdown", money(drop.min()), f"{drop_pct.min():.2f}%", delta_color="off")
     st.caption(f"{len(view)} trades shown. Balance after these trades: {money(equity.iloc[-1])}. "
-               f"Partial profits banked: {money(view['partial'].sum())}.")
+               "")
+
+    # Slots appear only when a partial or break-even actually happened.
+    partials = int((view["partial"] != 0).sum())
+    flat = int((view["exit_type"].str.contains("reak-even") | (view["pnl"] == 0)).sum())
+    slots = ([("Trades with partials", partials), ("Partial profit banked", money(view["partial"].sum()))] if partials else []) \
+        + ([("Break-even exits", flat)] if flat else [])
+    if slots:
+        for col, (name, value) in zip(st.columns(3), slots):
+            col.metric(name, value)
 
     with st.expander("What these numbers mean"):
         st.markdown("""
