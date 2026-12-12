@@ -1,4 +1,3 @@
-import io
 import shutil
 from datetime import date, datetime, time
 from pathlib import Path
@@ -169,46 +168,6 @@ def group(c, column):
 
 
 # ---------------- Exports ----------------
-def create_pptx(s):
-    from pptx import Presentation
-    from pptx.util import Pt
-
-    if s:
-        stats = [
-            ("Executive summary", [f"Trades logged: {s['total']}", f"Closed trades: {s['count']}", f"Net P&L: {money(s['net'])}"]),
-            ("Win rate", [f"Win rate: {s['win_rate']:.2f}%", f"Winners: {s['wins']}", f"Losers: {s['losses']}"]),
-            ("Expectancy", [f"{money(s['expectancy'])} per closed trade", "Average realized result per trade."]),
-            ("Profit factor", [f"Profit factor: {ratio(s['pf'])}", "1.5+ is solid, 2.0+ is strong."]),
-            ("Average win / loss", [f"Average win: {money(s['avg_win'])}", f"Average loss: {money(s['avg_loss'])}", f"Ratio: {ratio(s['avg_rr'])}"]),
-            ("Drawdown", [f"Maximum drawdown: {ratio(s['max_dd'], '%')}", "Decline from a prior equity peak."]),
-            ("R-multiple review", [f"Average R: {ratio(s['avg_r'], 'R')}", f"SQN: {ratio(s['sqn'])}", "R = net P&L ÷ initial risk."]),
-        ]
-    else:
-        stats = [(t, ["Requires closed trades with net P&L."]) for t in
-                 ("Executive summary", "Win rate", "Expectancy", "Profit factor", "Average win / loss", "Drawdown", "R-multiple review")]
-    guide = [
-        ("SQN interpretation", ["1.6–1.9: below average but tradable.", "2.0–2.9: average to good.", "3.0+: excellent."]),
-        ("Weekly timing", ["Compare weekday and hour groups.", "Small groups are observations, not conclusions."]),
-        ("Execution quality", ["A: followed the plan.", "B: minor hesitation or slippage.", "F: broke the rules."]),
-        ("Risk controls", ["Define the stop before entry.", "Review account risk and total open exposure."]),
-        ("MAE and MFE", ["Maximum adverse and favourable excursion in R.", "Use them to assess stops and targets."]),
-        ("MSNR-SMC setup review", ["Tag every trade with its setup.", "Compare by instrument, direction and setup."]),
-        ("Next review", ["Review in blocks of 20–30 trades.", "Do not change rules after one or two outcomes."]),
-    ]
-    prs = Presentation()
-    cover = (STRATEGY_NAME, ["Trading journal and system review", f"Generated {datetime.now():%d %B %Y}"])
-    for title, bullets in [cover] + stats + guide:  # 15 slides
-        slide = prs.slides.add_slide(prs.slide_layouts[1])
-        slide.shapes.title.text = title
-        body = slide.placeholders[1].text_frame
-        body.text = "\n".join(bullets)
-        for p in body.paragraphs:
-            p.font.size = Pt(22)
-    buf = io.BytesIO()
-    prs.save(buf)
-    return buf.getvalue()
-
-
 # ---------------- State and sidebar ----------------
 if "trades" not in st.session_state:
     st.session_state.trades = load_trades()
@@ -311,6 +270,28 @@ if page == "Home":
     elif entry > 0 and stop > 0:
         st.error("The stop-loss is on the wrong side of entry for this direction.")
 
+    st.markdown("#### Optional: partial or break-even (tick only if it happened)")
+    total_lot = round(lot * positions, 2)
+    part_lot = be_lot = part_price = rest_price = 0.0
+    a, b = st.columns(2)
+    took_part = a.checkbox("I took a partial profit")
+    took_be = b.checkbox("I closed some or all at break-even")
+    if took_part:
+        part_price = a.number_input("Partial exit price", 0.0, value=float(max(entry + sign * 3 * move, 0.0)) if valid else 0.0, format="%.3f")
+        part_lot = a.number_input("Lots closed at partial", 0.0, value=float(min(lot * max(count1, 1), total_lot)), step=0.01, format="%.2f")
+    if took_be:
+        be_lot = b.number_input("Lots closed at break-even (entry price)", 0.0,
+                                value=float(max(round(total_lot - part_lot, 2), 0.0)), step=0.01, format="%.2f")
+    rest_lot = round(total_lot - part_lot - be_lot, 2)
+    used_slots = took_part or took_be
+    if used_slots:
+        if rest_lot > 0:
+            rest_price = st.number_input(f"Exit price for the remaining {rest_lot:.2f} lots", 0.0,
+                                         value=float(stop), format="%.3f")
+        slot_partial = (part_price - entry) * sign * part_lot * mult
+        slot_gross = slot_partial + ((rest_price - entry) * sign * rest_lot * mult if rest_lot > 0 else 0.0)
+        st.caption(f"Result from these slots: {money(slot_gross)} before fees. This replaces the Exit result list below.")
+
     with st.form("trade_entry_form"):
         a, b, d = st.columns(3)
         trade_date = a.date_input("Trade date", parsed(date, "date", now.date()))
@@ -333,16 +314,26 @@ if page == "Home":
             st.error("Enter the instrument / symbol.")
         elif not valid or positions == 0 or mult <= 0:
             st.error("Check entry and stop-loss, the contract value, and use at least one position.")
-        elif kind is None:
+        elif used_slots and (rest_lot < 0 or (took_part and (part_lot <= 0 or part_price <= 0))
+                             or (rest_lot > 0 and rest_price <= 0)):
+            st.error("Check the partial / break-even slots: lots cannot exceed the total and prices must be above zero.")
+        elif kind is None and not used_slots:
             st.error("Choose the exit result. Only closed trades are recorded.")
-        elif kind in EXITS[1:3] and not (count1 and count2):
+        elif not used_slots and kind in EXITS[1:3] and not (count1 and count2):
             st.error("A partial exit needs at least one TP1 position and one TP2 position.")
         else:
-            gross, partial = exit_pnl(kind, each, count1, count2)
-            if gross is None:
-                gross, partial = manual, banked
+            if used_slots:
+                gross, partial = slot_gross, slot_partial if took_part else 0.0
+                kind = "Partial and break-even" if took_part and took_be else "Partial taken" if took_part else "Break-even exit"
+                notes_text += (f" | partial {part_lot:.2f} lot @ {part_price:.3f}" if took_part else "") + \
+                              (f" | break-even {be_lot:.2f} lot @ {entry:.3f}" if took_be else "") + \
+                              (f" | rest {rest_lot:.2f} lot @ {rest_price:.3f}" if rest_lot > 0 else "")
+            else:
+                gross, partial = exit_pnl(kind, each, count1, count2)
+                if gross is None:
+                    gross, partial = manual, banked
             net, status = gross - fees, "Closed"
-            if kind in (EXITS[1], EXITS[3]):
+            if not used_slots and kind in (EXITS[1], EXITS[3]):
                 notes_text += f" | Break-even exit at entry {entry:.3f}"
             row = [f"MSNR-{datetime.now():%Y%m%d-%H%M%S-%f}", trade_date.isoformat(), trade_time.strftime("%H:%M:%S"),
                    instrument, setup, direction, status, entry, stop, tp2 if count2 else tp1, account,
@@ -438,7 +429,9 @@ elif page == "Trade Log":
                      f"{'Not recorded' if pd.isna(row['exit_type']) else row['exit_type']} • {money(num(row['net_pnl']))}")
             with st.expander(title), st.form(f"form_{k}"):
                 old_fees = num(row["fees"], 0.0)
-                kind = st.selectbox("Exit result", EXITS, EXITS.index(row["exit_type"]) if row["exit_type"] in EXITS else 5, key=f"exit_{k}")
+                saved_kind = row["exit_type"]
+                choices = EXITS + ([saved_kind] if isinstance(saved_kind, str) and saved_kind not in EXITS else [])
+                kind = st.selectbox("Exit result", choices, choices.index(saved_kind) if saved_kind in choices else 5, key=f"exit_{k}")
                 st.caption(f"Partials banked: {money(num(row['partial_pnl'], 0.0))}. Choosing a non-manual exit recalculates the P&L.")
                 gross = st.number_input("P&L before fees (manual exit only)", value=num(row["net_pnl"], -old_fees) + old_fees, step=1.0, key=f"gross_{k}")
                 fees = st.number_input("Fees / commissions (USD)", value=old_fees, step=0.1, key=f"fees_{k}")
@@ -460,7 +453,7 @@ elif page == "Trade Log":
                 risk = num(row["initial_risk_usd"])
                 n1, n2 = num(row["tp1_positions"]), num(row["tp2_positions"])
                 partial = num(row["partial_pnl"], 0.0)
-                if kind != EXITS[5]:
+                if kind in EXITS[:5]:
                     if n1 is None or n2 is None or not risk:
                         st.error("This older entry has no TP position counts. Use Manual amount.")
                         st.stop()
@@ -482,7 +475,7 @@ else:
     a, b = st.columns(2)
     a.download_button("⬇ Download PDF report", report.create_pdf(stats, START, feedback(stats) if stats else [], EXPLAIN), "MSNR_SMC_Performance_Report.pdf",
                       "application/pdf", width="stretch")
-    b.download_button("⬇ Download 15-slide PowerPoint", create_pptx(stats), "MSNR_SMC_15_Slide_Performance.pptx",
+    b.download_button("⬇ Download 10-slide PowerPoint", report.create_pptx(stats, START, feedback(stats) if stats else [], EXPLAIN), "MSNR_SMC_10_Slide_Performance.pptx",
                       "application/vnd.openxmlformats-officedocument.presentationml.presentation", width="stretch")
     st.metric("Closed trades in report", stats.get("count", 0))
 
