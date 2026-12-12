@@ -8,6 +8,7 @@ import plotly.express as px
 import streamlit as st
 from PIL import Image
 
+import dashboard
 from chart_reader import MULTIPLIERS, fetch_link, read_chart
 
 APP_TITLE = "MSNR-SMC Trading System Tracker"
@@ -229,39 +230,7 @@ for kind, msg in st.session_state.pop("flash", []):
 
 # ---------------- Home ----------------
 if page == "Home":
-    st.subheader("Analytics overview")
-    sizes = pd.to_numeric(df["account_size"], errors="coerce").dropna()
-    base = stats.get("base") or (sizes.iloc[0] if len(sizes) else 10000.0)
-    c = stats.get("closed")
-    today = c.loc[c["trade_date"].astype(str) == date.today().isoformat(), "net_pnl"].sum() if stats else 0.0
-    k1, k2, k3, k4 = st.columns(4)
-    k1.metric("Current equity", money(base + stats.get("net", 0)), f"{stats.get('net', 0) / base * 100:+.2f}%")
-    k2.metric("P&L for trades dated today", money(today))
-    k3.metric("Win rate", ratio(stats.get("win_rate"), "%"))
-    k4.metric("Profit factor", ratio(stats.get("pf")))
-    left, right = st.columns([2.2, 1])
-    with left, st.container(border=True):
-        st.markdown("**Equity curve**")
-        if stats:
-            y = [base] + (base + c["equity_change"]).tolist()
-            fig = px.line(x=list(range(len(y))), y=y, markers=True, template="plotly_dark")
-            fig.update_traces(line_color="#22d3ee", line_width=3)
-            fig.update_layout(height=300, margin=dict(l=0, r=0, t=10, b=0), xaxis_title="Closed trade", yaxis_title=None)
-            st.plotly_chart(fig, width="stretch")
-        else:
-            st.info("The curve appears after your first closed trade.")
-    with right, st.container(border=True):
-        st.markdown("**System evaluation**")
-        dd, n = stats.get("max_dd") or 0.0, stats.get("count", 0)
-        grades = df["execution_grade"].dropna()
-        share = float((grades == "A").mean()) if len(grades) else 0.0
-        st.progress(float(min(dd / 10, 1)), text=f"Max drawdown {dd:.2f}% (full at 10%)")
-        st.progress(min(n / 30, 1.0), text=f"Sample {n} of 30 closed trades")
-        st.progress(share, text=f"A-grade execution {share:.0%}")
-        st.caption(f"Open positions: {(df['status'] == 'Open').sum()}")
-    st.markdown("**Recent trades**")
-    st.dataframe(df[["instrument", "direction", "trade_date", "trade_time", "lot_size", "entry_price", "stop_loss",
-                     "take_profit", "planned_rr", "net_pnl"]].tail(8).iloc[::-1], width="stretch", hide_index=True)
+    dashboard.render(df, analytics)
 
     st.divider()
     st.subheader("Add a trade from a chart")
