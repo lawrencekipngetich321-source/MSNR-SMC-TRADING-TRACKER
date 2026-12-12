@@ -21,12 +21,11 @@ COLUMNS = ("trade_id trade_date trade_time instrument setup direction status ent
 
 st.set_page_config(page_title=APP_TITLE, page_icon="📈", layout="wide", initial_sidebar_state="expanded")
 st.markdown("""<style>
-.stApp {background:#0f1115; color:#e6e9ef;}
-[data-testid="stSidebar"] {background:#171a20;}
 .block-container {padding-top:3.5rem;}
-.hero {padding:1rem 1.3rem; border-radius:14px; border:1px solid #2a3340; margin-bottom:1rem;
-       background:linear-gradient(115deg,rgba(34,211,238,.14),rgba(55,105,180,.08));}
-div[data-testid="stMetric"] {border:1px solid #2a3340; border-radius:12px; padding:.7rem .85rem; background:#171a20;}
+.hero {padding:1rem 1.3rem; border-radius:14px; border:1px solid rgba(13,148,136,.3); margin-bottom:1rem;
+       background:linear-gradient(115deg,rgba(13,148,136,.14),rgba(59,130,246,.10));}
+div[data-testid="stMetric"] {border:1px solid rgba(128,128,128,.25); border-radius:12px; padding:.7rem .85rem;
+       box-shadow:0 1px 4px rgba(0,0,0,.06);}
 </style>""", unsafe_allow_html=True)
 
 
