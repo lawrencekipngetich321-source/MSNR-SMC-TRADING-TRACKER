@@ -21,12 +21,9 @@ def bars(x, y, title):
     show(go.Figure(go.Bar(x=list(x), y=list(y), marker_color=[GREEN if v >= 0 else RED for v in y])), title)
 
 
-def render(df, analytics):
+def render(df, analytics, base):
     st.subheader("Analytics overview")
     period = st.radio("Period", ["7 days", "30 days", "All time"], index=2, horizontal=True)
-    sizes = pd.to_numeric(df["account_size"], errors="coerce").dropna()
-    base = float(sizes.iloc[0]) if len(sizes) else 10000.0
-
     days = {"7 days": 7, "30 days": 30}.get(period)
     view, earlier = df, 0.0
     if days:
@@ -62,6 +59,19 @@ def render(df, analytics):
         for col, (label, value) in zip(st.columns(4), row):
             col.metric(label, value)
 
+    banked = float(pd.to_numeric(view["partial_pnl"], errors="coerce").sum())
+    st.caption(f"Partial profits banked in this period: {money(banked)} (already included in equity and net P&L).")
+    with st.expander("What these numbers mean"):
+        st.markdown("""
+- **Current equity:** your starting balance plus everything won or lost.
+- **Net P&L:** total profit or loss after fees.
+- **Win rate:** how often a trade made money.
+- **Profit factor:** money won for each dollar lost.
+- **Expectancy:** average money per trade.
+- **Max drawdown:** biggest fall from a high point.
+- **Average R:** result compared with the amount risked.
+- **SQN:** how steady your results are.""")
+
     if not s:
         st.info("Charts appear once this period has a closed trade with a net P&L.")
     else:
@@ -89,8 +99,7 @@ def render(df, analytics):
             bars(range(1, len(r) + 1), r, "R-multiple per trade")
 
     st.markdown("**Recent trades**")
-    cols = ["instrument", "direction", "status", "trade_date", "trade_time", "lot_size",
+    cols = ["instrument", "direction", "exit_type", "partial_pnl", "trade_date", "trade_time", "lot_size",
             "entry_price", "stop_loss", "take_profit", "planned_rr", "net_pnl"]
     st.dataframe(view.sort_values(["trade_date", "trade_time"], ascending=False)[cols].head(10),
                  width="stretch", hide_index=True)
-    st.caption(f"Open positions: {(df['status'] == 'Open').sum()}")
