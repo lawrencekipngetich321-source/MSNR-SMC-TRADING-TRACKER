@@ -9,6 +9,7 @@ import streamlit as st
 from PIL import Image
 
 import dashboard
+import report
 from chart_reader import MULTIPLIERS, fetch_link, read_chart
 
 APP_TITLE = "MSNR-SMC Trading System Tracker"
@@ -17,7 +18,49 @@ DATA_FILE = Path("msnr_smc_trades.csv")
 COLUMNS = ("trade_id trade_date trade_time instrument setup direction status entry_price stop_loss take_profit "
            "account_size risk_percent lot_size contract_multiplier open_positions initial_risk_usd "
            "planned_reward_usd planned_rr net_pnl fees r_multiple cumulative_r mae_r mfe_r execution_grade "
-           "notes screenshot_name created_at").split()
+           "notes screenshot_name created_at exit_type partial_pnl tp1_positions tp2_positions").split()
+
+BALANCE_FILE = Path("msnr_start_balance.txt")
+EXITS = ["Full target (TP1 and TP2)", "Partial: TP1 hit, rest at break-even", "Partial: TP1 hit, rest stopped out",
+         "Break-even (closed before any target)", "Stop loss", "Manual amount (other exit)"]
+EXPLAIN = {
+    "Closed trades": "The number of finished trades in your journal. More trades give more trustworthy statistics; below about thirty, treat every figure as an early clue rather than proven performance.",
+    "Win rate": "Out of every hundred closed trades, how many made money after fees. Break-even trades are not wins. A high rate alone does not guarantee profit if your losses are large.",
+    "Average win": "The typical amount you make on a winning trade, after fees. Compare it with your average loss: bigger winners let you stay profitable even when you win less often.",
+    "Average loss": "The typical amount you lose on a losing trade, including fees. Keeping this small and consistent protects your account and shows that you respect your planned stop loss.",
+    "Average R": "Your typical result measured against what you risked. Plus one R means you earned your risk amount; minus one R means you lost the full amount you planned to risk.",
+    "Expectancy": "The average money each closed trade has made or lost. A positive number suggests your method has earned so far; a negative number means it has been losing overall.",
+    "Profit factor": "Total money won divided by total money lost. Above one means profit overall. For example, two means you won two dollars for every one dollar that you lost.",
+    "SQN": "A score for how steady your results are, using average R, how much results vary, and trade count. Higher is better; it needs many trades before it is reliable.",
+    "Max drawdown": "The biggest fall from your highest account balance to a later low, shown as a percentage. Smaller is safer, because large falls require even larger gains to recover.",
+    "Equity curve": "This line follows your account balance after every closed trade. A steady rise is healthy, while sharp drops show periods where risk or discipline deserves a closer look.",
+    "Partials banked": "Profit already secured by positions closed at your first target while other positions stayed open. It is included in each trade result, net profit and your current account balance.",
+}
+HELP = {
+    "instrument": "The market you traded, for example XAUUSD (gold).",
+    "direction": "Long means you bought expecting price to rise. Short means you sold expecting it to fall.",
+    "mult": "Money gained or lost when price moves 1.00 with one full lot. Gold is usually 100.",
+    "entry": "The price where your trade opened.",
+    "stop": "The price where you accept the loss and get out.",
+    "account": "Your balance now: starting balance plus all closed profits and losses.",
+    "lot": "The size of each single position.",
+    "count1": "How many positions you close at the first target, 3 times your risk away.",
+    "count2": "How many positions you hold for the second target, 5 times your risk away.",
+    "exit": "How the trade actually finished.",
+    "fees": "Commission and swap your broker charged. These reduce your result.",
+    "grade": "A: followed your plan. B: small mistake. F: broke your rules.",
+    "mae": "How far price went against you, measured in multiples of your risk.",
+    "mfe": "How far price went in your favour, measured in multiples of your risk.",
+}
+
+
+def exit_pnl(kind, each, n1, n2):
+    """Return (gross P&L, partial profit banked at TP1). Manual exits return (None, 0)."""
+    first = 3 * each * n1
+    return {EXITS[0]: (first + 5 * each * n2, first if n2 else 0), EXITS[1]: (first, first),
+            EXITS[2]: (first - each * n2, first), EXITS[3]: (0.0, 0.0),
+            EXITS[4]: (-each * (n1 + n2), 0.0)}.get(kind, (None, 0.0))
+
 
 st.set_page_config(page_title=APP_TITLE, page_icon="📈", layout="wide", initial_sidebar_state="expanded")
 st.markdown("""<style>
@@ -79,8 +122,7 @@ def analytics(df):
     pnl = c["net_pnl"]
     wins, losses = pnl[pnl > 0], pnl[pnl < 0]
     gp, gl = wins.sum(), -losses.sum()
-    sizes = c["account_size"].dropna()
-    base = sizes.iloc[0] if len(sizes) else 0
+    base = START
     c["equity_change"] = pnl.cumsum()
     equity = base + c["equity_change"]
     peak = equity.cummax().clip(lower=base)
@@ -127,45 +169,6 @@ def group(c, column):
 
 
 # ---------------- Exports ----------------
-def create_pdf(s):
-    from xml.sax.saxutils import escape
-    from reportlab.lib import colors
-    from reportlab.lib.styles import getSampleStyleSheet
-    from reportlab.platypus import Paragraph, SimpleDocTemplate, Table, TableStyle
-
-    styles = getSampleStyleSheet()
-    para = lambda t, k="BodyText": Paragraph(escape(t), styles[k])
-
-    def table(rows):
-        t = Table(rows, repeatRows=1)
-        t.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#174c48")),
-                               ("TEXTCOLOR", (0, 0), (-1, 0), colors.white), ("FONTSIZE", (0, 0), (-1, -1), 8),
-                               ("GRID", (0, 0), (-1, -1), .3, colors.lightgrey)]))
-        return t
-
-    story = [para(STRATEGY_NAME, "Title"), para(f"Performance report, {datetime.now():%d %b %Y %H:%M}", "Heading2")]
-    if not s:
-        story.append(para("No closed trades with net P&L are available yet."))
-    else:
-        story.append(table([["Metric", "Result"], ["Closed trades", s["count"]], ["Win rate", f"{s['win_rate']:.2f}%"],
-                            ["Net P&L", money(s["net"])], ["Expectancy", money(s["expectancy"])],
-                            ["Profit factor", ratio(s["pf"])], ["Average win/loss", ratio(s["avg_rr"])],
-                            ["Maximum drawdown", ratio(s["max_dd"], "%")], ["SQN", ratio(s["sqn"])]]))
-        story.append(para("System feedback", "Heading2"))
-        story += [para("• " + msg) for _, msg in feedback(s)]
-        story.append(para("Recent trades", "Heading2"))
-        rows = [["Date", "Time", "Instrument", "Direction", "Net P&L", "R"]]
-        rows += [[str(t.trade_date), str(t.trade_time), str(t.instrument), str(t.direction), money(t.net_pnl),
-                  ratio(t.r_multiple, "R")] for t in s["closed"].tail(35).itertuples()]
-        story.append(table(rows))
-    story += [para("Methodology and limitations", "Heading2"),
-              para("Results come from journal entries. Chart reading is an aid, not a verified data feed. Risk depends "
-                   "on the contract value entered. SQN caps the trade count at 100. Past patterns do not predict results.")]
-    buf = io.BytesIO()
-    SimpleDocTemplate(buf).build(story)
-    return buf.getvalue()
-
-
 def create_pptx(s):
     from pptx import Presentation
     from pptx.util import Pt
@@ -210,6 +213,15 @@ def create_pptx(s):
 if "trades" not in st.session_state:
     st.session_state.trades = load_trades()
 df = st.session_state.trades.copy()
+first = pd.to_numeric(df.sort_values("created_at")["account_size"], errors="coerce").dropna()
+saved = num(BALANCE_FILE.read_text(), None) if BALANCE_FILE.exists() else None
+with st.sidebar:
+    START = st.number_input("Starting account balance (USD)", 0.0,
+                            value=saved if saved is not None else float(first.iloc[0]) if len(first) else 10000.0,
+                            step=100.0, help="Your balance before the first trade in this journal.")
+if len(df) or saved is not None:
+    BALANCE_FILE.write_text(str(START))
+BALANCE = START + pd.to_numeric(df["net_pnl"], errors="coerce").sum()
 stats = analytics(df)
 
 with st.sidebar:
@@ -229,7 +241,7 @@ for kind, msg in st.session_state.pop("flash", []):
 
 # ---------------- Home ----------------
 if page == "Home":
-    dashboard.render(df, analytics)
+    dashboard.render(df, analytics, START)
 
     st.divider()
     st.subheader("Add a trade from a chart")
@@ -266,16 +278,17 @@ if page == "Home":
 
     st.markdown("#### Position plan: TP1 at 1:3, TP2 at 1:5")
     a, b, d = st.columns(3)
-    instrument = a.text_input("Instrument / symbol", str(ocr.get("instrument", ""))).strip().upper()
-    direction = a.selectbox("Direction", ["Long", "Short"], int(ocr.get("direction") == "Short"))
+    instrument = a.text_input("Instrument / symbol", str(ocr.get("instrument", "")), help=HELP["instrument"]).strip().upper()
+    direction = a.selectbox("Direction", ["Long", "Short"], int(ocr.get("direction") == "Short"), help=HELP["direction"])
     mult = a.number_input("Value per 1.0 price move per lot (USD)", 0.0,
-                          value=MULTIPLIERS.get(instrument, 1.0), help="Gold is 100. Confirm with your broker.")
-    entry = b.number_input("Entry price", 0.0, value=max(num(ocr.get("entry"), 0.0), 0.0), format="%.3f")
-    stop = b.number_input("Stop-loss price", 0.0, value=max(num(ocr.get("stop"), 0.0), 0.0), format="%.3f")
-    account = b.number_input("Account size (USD)", 0.0, value=10000.0, step=100.0)
-    lot = d.number_input("Lot size per position", 0.01, value=0.01, step=0.01, format="%.2f")
-    count1 = d.number_input("Positions for TP1 (1:3)", 0, 100, 1)
-    count2 = d.number_input("Positions for TP2 (1:5)", 0, 100, 1)
+                          value=MULTIPLIERS.get(instrument, 1.0), help=HELP["mult"])
+    entry = b.number_input("Entry price", 0.0, value=max(num(ocr.get("entry"), 0.0), 0.0), format="%.3f", help=HELP["entry"])
+    stop = b.number_input("Stop-loss price", 0.0, value=max(num(ocr.get("stop"), 0.0), 0.0), format="%.3f", help=HELP["stop"])
+    account = max(float(BALANCE), 0.0)
+    b.number_input("Current account size (USD)", value=round(float(BALANCE), 2), disabled=True, help=HELP["account"])
+    lot = d.number_input("Lot size per position", 0.01, value=0.01, step=0.01, format="%.2f", help=HELP["lot"])
+    count1 = d.number_input("Positions for TP1 (1:3)", 0, 100, 1, help=HELP["count1"])
+    count2 = d.number_input("Positions for TP2 (1:5)", 0, 100, 1, help=HELP["count2"])
 
     sign = 1 if direction == "Long" else -1
     move = (entry - stop) * sign
@@ -302,15 +315,17 @@ if page == "Home":
         a, b, d = st.columns(3)
         trade_date = a.date_input("Trade date", parsed(date, "date", now.date()))
         trade_time = a.time_input("Trade time", parsed(time, "time", now.time()), step=300)
-        status = b.selectbox("Position status", ["Open", "Closed"], int("outcome_hint" in ocr))
+        guess = 4 if ocr.get("outcome_hint") == "stop" else None
+        kind = b.selectbox("Exit result (closed trades only)", EXITS, guess, placeholder="Choose how it closed", help=HELP["exit"])
         setup = b.text_input("MSNR-SMC setup / model", placeholder="e.g. sweep + displacement + FVG")
-        grade = d.selectbox("Execution grade", ["A", "B", "F"])
+        grade = d.selectbox("Execution grade", ["A", "B", "F"], help=HELP["grade"])
         notes_text = d.text_input("Trade notes / rule adherence")
         a, b = st.columns(2)
-        fees = a.number_input("Commissions / fees (USD)", 0.0, value=0.0, step=0.1)
-        gross = b.number_input("P&L before fees (0 = estimate from chart outcome)", value=0.0, step=1.0)
-        mae = a.number_input("MAE (R)", 0.0, value=0.0, step=0.1)
-        mfe = b.number_input("MFE (R)", 0.0, value=0.0, step=0.1)
+        fees = a.number_input("Commissions / fees (USD)", 0.0, value=0.0, step=0.1, help=HELP["fees"])
+        manual = b.number_input("Manual exit: P&L before fees (USD)", value=0.0, step=1.0)
+        banked = b.number_input("Manual exit: of which taken as partials (USD)", 0.0, value=0.0, step=1.0)
+        mae = a.number_input("MAE (R)", 0.0, value=0.0, step=0.1, help=HELP["mae"])
+        mfe = a.number_input("MFE (R)", 0.0, value=0.0, step=0.1, help=HELP["mfe"])
         submitted = st.form_submit_button("＋ Save trade to journal", type="primary", width="stretch")
 
     if submitted:
@@ -318,37 +333,36 @@ if page == "Home":
             st.error("Enter the instrument / symbol.")
         elif not valid or positions == 0 or mult <= 0:
             st.error("Check entry and stop-loss, the contract value, and use at least one position.")
+        elif kind is None:
+            st.error("Choose the exit result. Only closed trades are recorded.")
+        elif kind in EXITS[1:3] and not (count1 and count2):
+            st.error("A partial exit needs at least one TP1 position and one TP2 position.")
         else:
-            if gross == 0:
-                hint = ocr.get("outcome_hint")
-                if hint == "stop":
-                    gross = -risk
-                elif hint == "target" and num(ocr.get("rr"), 0) >= 4.95:  # chart target reaches 1:5
-                    gross = reward
-            net = gross - fees if status == "Closed" else None
+            gross, partial = exit_pnl(kind, each, count1, count2)
+            if gross is None:
+                gross, partial = manual, banked
+            net, status = gross - fees, "Closed"
+            if kind in (EXITS[1], EXITS[3]):
+                notes_text += f" | Break-even exit at entry {entry:.3f}"
             row = [f"MSNR-{datetime.now():%Y%m%d-%H%M%S-%f}", trade_date.isoformat(), trade_time.strftime("%H:%M:%S"),
                    instrument, setup, direction, status, entry, stop, tp2 if count2 else tp1, account,
                    risk / account * 100 if account else 0, lot * positions,
                    mult, positions, risk, reward, reward / risk, net, fees,
-                   None if net is None else net / risk, None, mae or None, mfe or None, grade,
+                   net / risk, None, mae or None, mfe or None, grade,
                    f"{notes_text} | TP1 x{count1} @ {tp1:.3f}; TP2 x{count2} @ {tp2:.3f}",
-                   source, datetime.now().isoformat(timespec="seconds")]
+                   source, datetime.now().isoformat(timespec="seconds"), kind, partial, count1, count2]
             save_trades(pd.concat([df, pd.DataFrame([row], columns=COLUMNS, dtype=object)], ignore_index=True))
             used = risk / account * 100 if account else 0
             st.session_state.flash = [("success", "Trade saved."),
                                       ("warning" if used > 1 else "info", f"Estimated risk: {used:.2f}% of account.")]
             st.rerun()
 
-    with st.expander("Metric definitions"):
-        st.markdown("""
-- **1R:** price distance to stop × lot size × contract value.
-- **Planned R:R:** reward distance ÷ risk distance.
-- **R-multiple:** net P&L ÷ initial risk.
-- **Expectancy:** average net result per closed trade.
-- **Profit factor:** gross wins ÷ gross losses.
-- **Maximum drawdown:** largest peak-to-trough equity decline.
-- **SQN:** (average R ÷ standard deviation of R) × √min(trades, 100).
-- **MAE / MFE:** maximum adverse / favourable excursion in R.""")
+    with st.expander("What each setting means (plain English)"):
+        for label, key in [("Instrument", "instrument"), ("Direction", "direction"), ("Contract value", "mult"),
+                           ("Entry", "entry"), ("Stop loss", "stop"), ("Account size", "account"), ("Lot size", "lot"),
+                           ("TP1 positions", "count1"), ("TP2 positions", "count2"), ("Exit result", "exit"),
+                           ("Fees", "fees"), ("Execution grade", "grade"), ("MAE", "mae"), ("MFE", "mfe")]:
+            st.markdown(f"**{label}:** {HELP[key]}")
 
 # ---------------- Statistics ----------------
 elif page == "Statistics":
@@ -357,11 +371,16 @@ elif page == "Statistics":
         st.info("Statistics require at least one closed trade.")
     else:
         c = stats["closed"]
-        k = st.columns(4)
-        k[0].metric("Closed trades", stats["count"])
-        k[1].metric("Average win", money(stats["avg_win"]))
-        k[2].metric("Average loss", money(stats["avg_loss"]))
-        k[3].metric("Average R", ratio(stats["avg_r"], "R"))
+        partial = pd.to_numeric(c["partial_pnl"], errors="coerce").sum()
+        values = [("Closed trades", stats["count"]), ("Win rate", ratio(stats["win_rate"], "%")),
+                  ("Average win", money(stats["avg_win"])), ("Average loss", money(stats["avg_loss"])),
+                  ("Average R", ratio(stats["avg_r"], "R")), ("Expectancy", money(stats["expectancy"])),
+                  ("Profit factor", ratio(stats["pf"])), ("SQN", ratio(stats["sqn"])),
+                  ("Max drawdown", ratio(stats["max_dd"], "%")), ("Partials banked", money(partial))]
+        for i in range(0, len(values), 2):
+            for col, (name, value) in zip(st.columns(2), values[i:i + 2]):
+                col.metric(name, value)
+                col.caption(EXPLAIN[name])
         for kind, msg in feedback(stats):
             getattr(st, kind)(msg)
         a, b = st.columns(2)
@@ -371,10 +390,37 @@ elif page == "Statistics":
             b.plotly_chart(px.bar(x=list(range(1, len(r) + 1)), y=r["r_multiple"].tolist(), title="R-multiple by trade"), width="stretch")
         t = c.assign(weekday=c["sort_dt"].dt.day_name(), hour=c["sort_dt"].dt.hour)
         st.caption("Groups with only a few trades are not a dependable edge.")
+        summary = []
         for heading, column in [("Weekday", "weekday"), ("Entry hour", "hour"), ("Instrument", "instrument"),
-                                ("Direction", "direction"), ("Setup", "setup"), ("Execution grade", "execution_grade")]:
+                                ("Direction", "direction"), ("Setup", "setup"), ("Execution grade", "execution_grade"),
+                                ("Exit result", "exit_type")]:
             st.markdown(f"**By {heading.lower()}** (best average P&L first)")
-            st.dataframe(group(t, column), width="stretch", hide_index=True)
+            table = group(t, column)
+            st.dataframe(table, width="stretch", hide_index=True)
+            top, low = table.iloc[0], table.iloc[-1]
+
+            def label(row):
+                value = row[column]
+                if pd.isna(value) or str(value) == "":
+                    return "Not recorded"
+                return f"{int(value):02d}:00 to {int(value):02d}:59" if column == "hour" else str(value)
+
+            text = (f"Best: **{label(top)}**, averaging {money(top['avg_pnl'])} over {int(top['trades'])} trade(s) "
+                    f"with a {top['win_rate']:.0f}% win rate.")
+            if len(table) > 1:
+                text += f" Weakest: {label(low)}, averaging {money(low['avg_pnl'])}."
+            if top["trades"] < 5:
+                text += " Too few trades to rely on yet."
+            st.info(text.replace("$", r"\$"))
+            if column in ("weekday", "hour", "instrument", "setup") and top["avg_pnl"] > 0:
+                summary.append(f"{heading.lower()} {label(top)}")
+        st.markdown("### General view")
+        state = "profitable" if stats["net"] > 0 else "at break-even" if stats["net"] == 0 else "losing"
+        view = (f"Over {stats['count']} closed trade(s) you are {state}, with a net result of {money(stats['net'])}. "
+                + (f"Your strongest areas so far are: {', '.join(summary)}. " if summary else "No group is profitable yet. ")
+                + ("Collect at least 30 trades before changing your rules." if stats["count"] < 30 else
+                   "Focus on the strongest groups and review the weakest ones."))
+        st.write(view.replace("$", r"\$"))
 
 # ---------------- Trade log ----------------
 elif page == "Trade Log":
@@ -389,11 +435,12 @@ elif page == "Trade Log":
         for idx, row in df.iloc[::-1].iterrows():
             k = f"{row['trade_id']}_{idx}"
             title = (f"{row['trade_date']} {row['trade_time']} • {row['instrument']} {row['direction']} • "
-                     f"{row['status']} • {money(num(row['net_pnl']))}")
+                     f"{'Not recorded' if pd.isna(row['exit_type']) else row['exit_type']} • {money(num(row['net_pnl']))}")
             with st.expander(title), st.form(f"form_{k}"):
                 old_fees = num(row["fees"], 0.0)
-                status = st.selectbox("Status", ["Open", "Closed"], int(row["status"] == "Closed"), key=f"status_{k}")
-                gross = st.number_input("P&L before fees (USD)", value=num(row["net_pnl"], -old_fees) + old_fees, step=1.0, key=f"gross_{k}")
+                kind = st.selectbox("Exit result", EXITS, EXITS.index(row["exit_type"]) if row["exit_type"] in EXITS else 5, key=f"exit_{k}")
+                st.caption(f"Partials banked: {money(num(row['partial_pnl'], 0.0))}. Choosing a non-manual exit recalculates the P&L.")
+                gross = st.number_input("P&L before fees (manual exit only)", value=num(row["net_pnl"], -old_fees) + old_fees, step=1.0, key=f"gross_{k}")
                 fees = st.number_input("Fees / commissions (USD)", value=old_fees, step=0.1, key=f"fees_{k}")
                 mae = st.number_input("MAE (R)", 0.0, value=num(row["mae_r"], 0.0), step=0.1, key=f"mae_{k}")
                 mfe = st.number_input("MFE (R)", 0.0, value=num(row["mfe_r"], 0.0), step=0.1, key=f"mfe_{k}")
@@ -410,10 +457,17 @@ elif page == "Trade Log":
                     st.rerun()
                 st.error("Tick the confirmation box in that entry, then press Delete again.")
             if update:
-                net = gross - fees if status == "Closed" else None
                 risk = num(row["initial_risk_usd"])
-                changes = {"status": status, "fees": fees, "net_pnl": net, "mae_r": mae or None, "mfe_r": mfe or None,
-                           "r_multiple": net / risk if net is not None and risk else None,
+                n1, n2 = num(row["tp1_positions"]), num(row["tp2_positions"])
+                partial = num(row["partial_pnl"], 0.0)
+                if kind != EXITS[5]:
+                    if n1 is None or n2 is None or not risk:
+                        st.error("This older entry has no TP position counts. Use Manual amount.")
+                        st.stop()
+                    gross, partial = exit_pnl(kind, risk / (n1 + n2), n1, n2)
+                net = gross - fees
+                changes = {"status": "Closed", "exit_type": kind, "partial_pnl": partial, "fees": fees, "net_pnl": net, "mae_r": mae or None, "mfe_r": mfe or None,
+                           "r_multiple": net / risk if risk else None,
                            "execution_grade": grade, "notes": notes_text}
                 for key, value in changes.items():
                     df.at[idx, key] = value
@@ -426,7 +480,7 @@ else:
     st.subheader("Export and print reports")
     st.caption("Verify chart-read values, contract value and net P&L before exporting. Use Ctrl+P to print.")
     a, b = st.columns(2)
-    a.download_button("⬇ Download PDF report", create_pdf(stats), "MSNR_SMC_Performance_Report.pdf",
+    a.download_button("⬇ Download PDF report", report.create_pdf(stats, START, feedback(stats) if stats else [], EXPLAIN), "MSNR_SMC_Performance_Report.pdf",
                       "application/pdf", width="stretch")
     b.download_button("⬇ Download 15-slide PowerPoint", create_pptx(stats), "MSNR_SMC_15_Slide_Performance.pptx",
                       "application/vnd.openxmlformats-officedocument.presentationml.presentation", width="stretch")
