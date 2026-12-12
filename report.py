@@ -1,4 +1,4 @@
-"""Ten-page PDF performance report."""
+"""PDF report (flows to any length) and 10-slide PowerPoint."""
 import io
 from datetime import datetime
 from xml.sax.saxutils import escape
@@ -10,7 +10,7 @@ from reportlab.graphics.shapes import Drawing, String
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
-from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.platypus import CondPageBreak, KeepTogether, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 NAVY, TEAL, PALE = colors.HexColor("#0b1f33"), colors.HexColor("#0d9488"), colors.HexColor("#f1f7f7")
 GREEN, RED, GREY = colors.HexColor("#16a34a"), colors.HexColor("#dc2626"), colors.HexColor("#94a3b8")
@@ -85,21 +85,6 @@ def pie(pairs, title):
     return d
 
 
-def groups(s, column, title):
-    c = s["closed"].copy()
-    if column == "weekday":
-        c[column] = c["sort_dt"].dt.day_name()
-    if column == "hour":
-        c[column] = c["sort_dt"].dt.strftime("%H:00")
-    g = c.groupby(c[column].fillna("Not set").astype(str).replace("", "Not set"))["net_pnl"].agg(["count", "sum", "mean"])
-    g = g.sort_values("mean", ascending=False)
-    rows = [[title, "Trades", "Net P&L", "Average"]]
-    rows += [[str(k)[:40], int(r["count"]), usd(r["sum"]), usd(r["mean"])] for k, r in g.head(7).iterrows()]
-    best = g.index[0]
-    return [p(title, "Heading3"), table(rows),
-            p(f"Best: {best}, averaging {usd(g.iloc[0]['mean'])} over {int(g.iloc[0]['count'])} trade(s).")]
-
-
 def frame(canvas, doc):
     canvas.saveState()
     canvas.setFillColor(NAVY)
@@ -110,7 +95,7 @@ def frame(canvas, doc):
     canvas.setFillColor(GREY)
     canvas.setFont("Helvetica", 8)
     canvas.drawString(42, 24, "Educational analytics only. Not financial advice.")
-    canvas.drawRightString(W - 42, 24, f"Page {doc.page} of 10")
+    canvas.drawRightString(W - 42, 24, f"Page {doc.page}")
     canvas.restoreState()
 
 
@@ -126,68 +111,217 @@ def cover(canvas, doc):
     canvas.drawString(42, H - 380, "Trading Performance")
     canvas.setFont("Helvetica", 13)
     canvas.drawString(42, H - 415, f"Closed-trade review | {datetime.now():%d %B %Y}")
-    canvas.drawString(42, 60, "Page 1 of 10 | Private trading journal")
+    canvas.drawString(42, 60, "Private trading journal")
     canvas.restoreState()
 
 
-def create_pdf(s, start, tips, explain):
-    def page(title, *items):
-        return [PageBreak(), p(title, "Heading1"), *items]
-
-    empty = [p("No closed trades yet. Record a trade to fill this page.")]
-    story = [Spacer(1, 1)]
+def summary(s, start):
+    """Figures shared by the PDF and the slides."""
     if not s:
-        for title in ["Executive summary", "Equity curve", "Profit and loss", "Trade outcomes", "Statistics explained",
-                      "Timing", "Instruments and setups", "Trade ledger", "Evaluation and action plan"]:
-            story += page(title, *empty)
+        return None
+    c = s["closed"].copy()
+    c["weekday"] = c["sort_dt"].dt.day_name()
+    c["hour"] = c["sort_dt"].dt.strftime("%H:00")
+    pf = "-" if s["pf"] is None else "No losses" if s["pf"] == float("inf") else f"{s['pf']:.2f}"
+    partial = c["partial_pnl"].astype(float).fillna(0)
+    breakeven = int((c["exit_type"].astype(str).str.contains("reak-even") | (c["net_pnl"] == 0)).sum())
+    values = {"Closed trades": str(s["count"]), "Win rate": f"{s['win_rate']:.1f}%", "Average win": usd(s["avg_win"]),
+              "Average loss": usd(s["avg_loss"]), "Average R": "-" if s["avg_r"] is None else f"{s['avg_r']:.2f}R",
+              "Expectancy": usd(s["expectancy"]), "Profit factor": pf,
+              "SQN": "-" if s["sqn"] is None else f"{s['sqn']:.2f}",
+              "Max drawdown": "-" if s["max_dd"] is None else f"{s['max_dd']:.2f}%",
+              "Partials banked": usd(partial.sum())}
+    head = [("Starting balance", usd(start)), ("Current balance", usd(start + s["net"])), ("Net P&L", usd(s["net"])),
+            ("Trades with partials", str(int((partial != 0).sum()))), ("Break-even exits", str(breakeven))]
+    return {"c": c, "values": values, "head": head + list(values.items())[:7],
+            "balance": [round(start, 2)] + (start + c["equity_change"]).round(2).tolist(),
+            "exits": c["exit_type"].fillna("Not recorded").astype(str).value_counts()}
+
+
+def grouped(c, column):
+    g = c.groupby(c[column].fillna("Not set").astype(str).replace("", "Not set"))["net_pnl"].agg(["count", "sum", "mean"])
+    return g.sort_values("sum", ascending=False)
+
+
+def create_pdf(s, start, tips, explain):
+    d = summary(s, start)
+    story = [Spacer(1, 1), PageBreak()]
+
+    def section(title, *items, room=150):
+        story.extend([CondPageBreak(room), p(title, "Heading1"), *items, Spacer(1, 10)])
+
+    if not d:
+        section("No data yet", p("Record a closed trade to build the report."))
     else:
-        c = s["closed"]
-        pf = "-" if s["pf"] is None else "No losses" if s["pf"] == float("inf") else f"{s['pf']:.2f}"
-        dd = "-" if s["max_dd"] is None else f"{s['max_dd']:.2f}%"
-        avg_r = "-" if s["avg_r"] is None else f"{s['avg_r']:.2f}R"
-        sqn = "-" if s["sqn"] is None else f"{s['sqn']:.2f}"
-        partial = c["partial_pnl"].astype(float).fillna(0).sum()
-        balance = [start] + (start + c["equity_change"]).tolist()
+        c = d["c"]
         daily = c.groupby(c["trade_date"].astype(str))["net_pnl"].sum()
-        exits = c["exit_type"].fillna("Not recorded").astype(str).value_counts()
-        story += page("Executive summary", tiles([
-            ("Starting balance", usd(start)), ("Current balance", usd(start + s["net"])), ("Net P&L", usd(s["net"])),
-            ("Closed trades", str(s["count"])), ("Win rate", f"{s['win_rate']:.1f}%"), ("Profit factor", pf),
-            ("Expectancy", usd(s["expectancy"])), ("Max drawdown", dd), ("Partials banked", usd(partial))]),
-            Spacer(1, 16), p("Headline findings", "Heading2"), *[p("• " + m) for _, m in tips])
-        story += page("Equity curve", chart(balance, list(range(len(balance))), "Account balance after each trade", True),
-                      p(explain["Equity curve"]), Spacer(1, 12),
-                      table([["Measure", "Value"], ["Highest balance", usd(max(balance))],
-                             ["Lowest balance", usd(min(balance))], ["Maximum drawdown", dd]]))
-        story += page("Profit and loss", chart(daily.values, daily.index, "Daily net P&L"),
-                      chart(c["net_pnl"], list(range(1, len(c) + 1)), "Net P&L per trade"))
-        story += page("Trade outcomes", pie([("Wins", s["wins"]), ("Losses", s["losses"]),
-                      ("Break-even", s["count"] - s["wins"] - s["losses"])], "Wins, losses and break-even"),
-                      p("Exit results", "Heading2"), table([["Exit result", "Trades"]] + [[k, int(v)] for k, v in exits.items()]),
-                      Spacer(1, 8), p(f"Partial profits banked at TP1: {usd(partial)}. These are included in net P&L and balance."))
-        values = {"Closed trades": s["count"], "Win rate": f"{s['win_rate']:.1f}%", "Average win": usd(s["avg_win"]),
-                  "Average loss": usd(s["avg_loss"]), "Average R": avg_r, "Expectancy": usd(s["expectancy"]),
-                  "Profit factor": pf, "SQN": sqn, "Max drawdown": dd}
-        story += page("Statistics explained", table([["Statistic", "Value", "What it means"]] +
-                      [[k, v, explain[k]] for k, v in values.items()], [90, 70, CW - 160]))
-        story += page("Timing", *groups(s, "weekday", "Weekday"), *groups(s, "hour", "Entry hour"))
-        story += page("Instruments and setups", *groups(s, "instrument", "Instrument"),
-                      *groups(s, "direction", "Direction"), *groups(s, "setup", "Setup"))
+        section("Executive summary", tiles(d["head"]), Spacer(1, 10), *[p("• " + m) for _, m in tips], room=400)
+        section("Equity and profit", chart(d["balance"], list(range(len(d["balance"]))), "Account balance after each trade", True),
+                p(explain["Equity curve"]),
+                KeepTogether(chart(daily.values, daily.index, "Daily net P&L")),
+                KeepTogether(chart(c["net_pnl"], list(range(1, len(c) + 1)), "Net P&L per trade")), room=300)
+        section("Trade outcomes", pie([("Wins", s["wins"]), ("Losses", s["losses"]),
+                ("Flat", s["count"] - s["wins"] - s["losses"])], "Wins, losses and flat trades"),
+                table([["Exit result", "Trades"]] + [[k, int(v)] for k, v in d["exits"].items()]), room=230)
+        section("Statistics explained", table([["Statistic", "Value", "What it means"]] +
+                [[k, v, explain[k]] for k, v in d["values"].items()], [90, 70, CW - 160]), room=250)
+        breakdown = []
+        for column, title in [("weekday", "Weekday"), ("hour", "Entry hour"), ("instrument", "Instrument"),
+                              ("direction", "Direction"), ("setup", "Setup"), ("execution_grade", "Execution grade")]:
+            g = grouped(c, column)
+            rows = [[title, "Trades", "Net P&L", "Average"]]
+            rows += [[str(k)[:40], int(r["count"]), usd(r["sum"]), usd(r["mean"])] for k, r in g.iterrows()]
+            best = g["mean"].idxmax()
+            block = [p(title, "Heading3"), table(rows), p(f"Best: {best}, averaging {usd(g.loc[best, 'mean'])} per trade.")]
+            breakdown.extend([KeepTogether(block)] if len(rows) < 20 else block)
+        section("Performance breakdown", *breakdown)
         rows = [["Date", "Instrument", "Side", "Exit result", "Partial", "Net P&L"]]
-        rows += [[t.trade_date, t.instrument, t.direction, "-" if str(t.exit_type) in ("nan", "None") else t.exit_type,
-                  usd(float(t.partial_pnl)) if str(t.partial_pnl) not in ("nan", "None") else "-", usd(t.net_pnl)]
-                 for t in c.tail(22).iloc[::-1].itertuples()]
-        story += page("Trade ledger", p("Most recent 22 closed trades, newest first."),
-                      table(rows, [62, 66, 36, CW - 294, 60, 70]))
-        grades = c.groupby("execution_grade")["net_pnl"].agg(["count", "mean"])
-        story += page("Evaluation and action plan", *[p("• " + m) for _, m in tips], p("Execution quality", "Heading2"),
-                      table([["Grade", "Trades", "Average P&L"]] + [[k, int(r["count"]), usd(r["mean"])] for k, r in grades.iterrows()]),
-                      p("Next steps", "Heading2"),
-                      *[p("• " + x) for x in ["Record every closed trade, including break-even and losses.",
-                        "Keep risk per trade consistent and define the stop before entry.",
-                        "Review after each block of 20 to 30 trades before changing rules.",
-                        "Treat results from fewer than 20 trades as early observations."]])
+        for t in c.iloc[::-1].itertuples():
+            part = 0.0 if str(t.partial_pnl) in ("nan", "None") else float(t.partial_pnl)
+            rows.append([t.trade_date, t.instrument, t.direction,
+                         "-" if str(t.exit_type) in ("nan", "None") else t.exit_type, usd(part), usd(t.net_pnl)])
+        section("Trade ledger", table(rows, [62, 66, 36, CW - 294, 60, 70]))
+        section("Action plan", *[p("• " + x) for x in [
+            "Record every closed trade, including break-even, partial and losing trades.",
+            "Keep risk per trade consistent and define the stop before entry.",
+            "Review after each block of 20 to 30 trades before changing rules.",
+            "Treat results from small groups as early observations."]])
     buf = io.BytesIO()
     SimpleDocTemplate(buf, pagesize=A4, leftMargin=42, rightMargin=42, topMargin=54, bottomMargin=44).build(
         story, onFirstPage=cover, onLaterPages=frame)
+    return buf.getvalue()
+
+
+def create_pptx(s, start, tips, explain):
+    from pptx import Presentation
+    from pptx.chart.data import CategoryChartData
+    from pptx.dml.color import RGBColor
+    from pptx.enum.chart import XL_CHART_TYPE as CT
+    from pptx.util import Inches, Pt
+
+    navy, teal, white = RGBColor(11, 31, 51), RGBColor(13, 148, 136), RGBColor(255, 255, 255)
+    pale, ink = RGBColor(241, 247, 247), RGBColor(40, 55, 70)
+    prs = Presentation()
+    prs.slide_width, prs.slide_height = Inches(13.333), Inches(7.5)
+
+    def rect(slide, x, y, w, h, color):
+        r = slide.shapes.add_shape(1, Inches(x), Inches(y), Inches(w), Inches(h))
+        r.fill.solid()
+        r.fill.fore_color.rgb = color
+        r.line.fill.background()
+
+    def text(slide, value, x, y, w, h, size=14, color=ink, bold=False):
+        tf = slide.shapes.add_textbox(Inches(x), Inches(y), Inches(w), Inches(h)).text_frame
+        tf.word_wrap = True
+        tf.text = str(value)
+        for para in tf.paragraphs:
+            para.font.size, para.font.bold, para.font.color.rgb = Pt(size), bold, color
+            para.space_after = Pt(8)
+
+    def slide(title):
+        sl = prs.slides.add_slide(prs.slide_layouts[6])
+        rect(sl, 0, 0, 13.333, 1.05, navy)
+        rect(sl, 0, 1.05, 13.333, .07, teal)
+        text(sl, title, .5, .2, 12, .7, 28, white, True)
+        text(sl, f"MSNR-SMC performance review | {len(prs.slides)} / 10", .5, 6.95, 8, .4, 10)
+        return sl
+
+    def graph(sl, kind, labels, values, title, x, y, w, h):
+        data = CategoryChartData()
+        data.categories = [str(v) for v in labels]
+        data.add_series(title, [float(v) for v in values])
+        ch = sl.shapes.add_chart(kind, Inches(x), Inches(y), Inches(w), Inches(h), data).chart
+        ch.font.size = Pt(11)
+        ch.has_title = True
+        ch.chart_title.text_frame.text = title
+        ch.has_legend = kind == CT.DOUGHNUT
+        series = ch.plots[0].series[0]
+        if kind == CT.DOUGHNUT:
+            ch.legend.include_in_layout = False
+        elif kind == CT.LINE:
+            series.smooth = False
+            series.format.line.color.rgb = teal
+        else:
+            series.invert_if_negative = False
+            for i, v in enumerate(values):
+                fill = series.points[i].format.fill
+                fill.solid()
+                fill.fore_color.rgb = RGBColor(22, 163, 74) if v >= 0 else RGBColor(220, 38, 38)
+
+    def cards(sl, items):
+        for i, (label, value) in enumerate(items):
+            x, y = .5 + (i % 4) * 3.1, 1.45 + (i // 4) * 1.35
+            rect(sl, x, y, 2.95, 1.2, pale)
+            text(sl, label, x + .1, y + .08, 2.7, .35, 12)
+            text(sl, value, x + .1, y + .48, 2.7, .6, 24, navy, True)
+
+    def definitions(title, names):
+        sl = slide(title)
+        for i, name in enumerate(names):
+            y = 1.35 + i * 1.1
+            rect(sl, .5, y, 12.3, 1.0, pale)
+            text(sl, name, .65, y + .12, 2.3, .4, 15, navy, True)
+            text(sl, d["values"][name] if d else "-", .65, y + .52, 2.3, .4, 16, teal, True)
+            text(sl, explain[name], 3.1, y + .15, 9.5, .8, 14)
+
+    d = summary(s, start)
+    cover_slide = prs.slides.add_slide(prs.slide_layouts[6])
+    rect(cover_slide, 0, 0, 13.333, 7.5, navy)
+    rect(cover_slide, .9, 2.0, 1.6, .09, teal)
+    text(cover_slide, "MSNR-SMC Trading Performance", .8, 2.3, 11.5, 1, 40, white, True)
+    text(cover_slide, f"Professional trader review | {datetime.now():%d %B %Y}", .85, 3.5, 11, .5, 18, white)
+
+    sl = slide("Executive summary")
+    if d:
+        cards(sl, d["head"])
+        text(sl, "\n".join(m for _, m in tips[:3]), .6, 5.6, 12, 1.3, 14)
+    else:
+        text(sl, "No closed trades yet.", .6, 2, 10, 1, 20)
+
+    sl = slide("Equity curve")
+    if d:
+        graph(sl, CT.LINE, range(len(d["balance"])), d["balance"], "Account balance", .5, 1.35, 12.3, 4.7)
+        text(sl, explain["Equity curve"], .6, 6.15, 12, .7)
+
+    sl = slide("Profit and loss")
+    if d:
+        c = d["c"]
+        daily = c.groupby(c["trade_date"].astype(str))["net_pnl"].sum().tail(20)
+        last = c["net_pnl"].tail(40)
+        graph(sl, CT.COLUMN_CLUSTERED, daily.index, daily.values, "Daily P&L (last 20 days)", .5, 1.35, 6, 5.4)
+        graph(sl, CT.COLUMN_CLUSTERED, range(1, len(last) + 1), last.values, "P&L per trade (last 40)", 6.8, 1.35, 6, 5.4)
+
+    sl = slide("Outcomes, partials and break-even")
+    if d:
+        graph(sl, CT.DOUGHNUT, ["Wins", "Losses", "Flat"], [s["wins"], s["losses"], s["count"] - s["wins"] - s["losses"]],
+              "Trade outcomes", .5, 1.35, 6, 5)
+        graph(sl, CT.BAR_CLUSTERED, [k[:38] for k in d["exits"].index], d["exits"].values, "Exit results", 6.8, 1.35, 6, 5)
+        text(sl, f"{d['head'][3][0]}: {d['head'][3][1]}   |   {d['head'][4][0]}: {d['head'][4][1]}   |   "
+                 f"Partials banked: {d['values']['Partials banked']}", .6, 6.45, 12, .4, 14, navy, True)
+
+    definitions("Performance measures explained", ["Win rate", "Average win", "Average loss", "Expectancy", "Profit factor"])
+    definitions("Risk and consistency explained", ["Average R", "SQN", "Max drawdown", "Partials banked", "Closed trades"])
+
+    for title, pairs in [("Timing analysis", [("weekday", "Net P&L by weekday"), ("hour", "Net P&L by entry hour")]),
+                         ("Instruments and setups", [("instrument", "Net P&L by instrument"), ("setup", "Net P&L by setup")])]:
+        sl = slide(title)
+        if d:
+            for i, (column, name) in enumerate(pairs):
+                g = grouped(d["c"], column).head(8)
+                x = .5 + i * 6.3
+                graph(sl, CT.COLUMN_CLUSTERED, g.index, g["sum"], name, x, 1.35, 6, 4.8)
+                best = g["mean"].idxmax()
+                text(sl, f"Best average: {best} ({usd(g.loc[best, 'mean'])}, {int(g.loc[best, 'count'])} trades)",
+                     x, 6.3, 6, .5, 14, navy, True)
+
+    sl = slide("Evaluation and action plan")
+    rect(sl, .5, 1.45, 6, 5.2, pale)
+    rect(sl, 6.8, 1.45, 6, 5.2, pale)
+    text(sl, "What the data says", .7, 1.6, 5.6, .5, 18, navy, True)
+    text(sl, "\n".join(m for _, m in tips) or "Record closed trades first.", .7, 2.25, 5.6, 4.2, 15)
+    text(sl, "Next steps", 7.0, 1.6, 5.6, .5, 18, navy, True)
+    text(sl, "Record every trade, including partial and break-even exits.\nKeep risk per trade consistent.\n"
+             "Review every 20 to 30 trades.\nChange one rule at a time.", 7.0, 2.25, 5.6, 4.2, 15)
+    buf = io.BytesIO()
+    prs.save(buf)
     return buf.getvalue()
