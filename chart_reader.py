@@ -103,8 +103,14 @@ def read_local(img):
         # Exact price from the coloured/grey axis label sitting on this level.
         lo = max(int(y)-32, 0)
         box = a[lo:int(y)+32, axis_x:]
-        grey = (box.mean(2) > 90) & (box.mean(2) < 180)
-        filled = (box.max(2)-box.min(2) > 60) | grey
+        # Label colour must match its level: grey=entry, red=stop-loss, green=take-profit.
+        br, bg, bb = box[..., 0], box[..., 1], box[..., 2]
+        if key == "entry":
+            filled = (box.max(2)-box.min(2) < 30) & (box.mean(2) > 90) & (box.mean(2) < 180)
+        elif key == "stop":
+            filled = (br-bg > 80) & (br-bb > 60)
+        else:
+            filled = bg-br > 60
         idx = np.flatnonzero(filled.mean(1) > .3)
         found = []
         for rows in np.split(idx, np.flatnonzero(np.diff(idx) > 1)+1):
@@ -131,6 +137,8 @@ def read_local(img):
                 value = max(found, key=lambda v: (found.count(v), -abs(v-est)))
         elif found:
             value = found[0]
+        if not found or (est is not None and value == est):
+            notes.append(f"{key.title()} was estimated from the price scale. Check it against the chart.")
         if value is not None:
             out[key] = round(value, 5)
 
