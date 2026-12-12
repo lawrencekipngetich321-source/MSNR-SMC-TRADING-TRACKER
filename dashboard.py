@@ -5,7 +5,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-GREEN, RED, CYAN = "#22c55e", "#ef4444", "#22d3ee"
+GREEN, RED, CYAN = "#22c55e", "#ef4444", "#0d9488"
 
 
 def money(v):
@@ -13,9 +13,8 @@ def money(v):
 
 
 def show(fig, title, height=280):
-    fig.update_layout(title=title, template="plotly_dark", height=height, showlegend=False,
-                      paper_bgcolor="#171a20", plot_bgcolor="#171a20", margin=dict(l=10, r=10, t=45, b=10))
-    st.plotly_chart(fig, width="stretch", theme=None)
+    fig.update_layout(title=title, height=height, showlegend=False, margin=dict(l=10, r=10, t=45, b=10))
+    st.plotly_chart(fig, width="stretch")
 
 
 def bars(x, y, title):
@@ -75,6 +74,8 @@ def render(df, analytics):
             flat = s["count"] - s["wins"] - s["losses"]
             donut = go.Figure(go.Pie(labels=["Wins", "Losses", "Breakeven"], values=[s["wins"], s["losses"], flat],
                                      hole=.65, marker_colors=[GREEN, RED, "#94a3b8"], sort=False))
+            donut.update_traces(textinfo="none")
+            donut.update_layout(annotations=[dict(text=f"{s['win_rate']:.0f}% won", showarrow=False, font_size=20)])
             show(donut, "Wins and losses", 320)
         daily = c.groupby(c["trade_date"].astype(str))["net_pnl"].sum()
         a, b = st.columns(2)
