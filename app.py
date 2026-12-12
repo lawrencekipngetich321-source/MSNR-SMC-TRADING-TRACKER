@@ -384,31 +384,42 @@ elif page == "Trade Log":
     else:
         st.dataframe(df, width="stretch", hide_index=True)
         st.download_button("⬇ Download full CSV ledger", df.to_csv(index=False).encode(), "msnr_smc_trade_ledger.csv", "text/csv")
-        selected = st.selectbox("Select trade ID", df["trade_id"].astype(str).tolist())
-        idx = df.index[df["trade_id"].astype(str) == selected][0]
-        row = df.loc[idx]
-        old_fees = num(row["fees"], 0.0)
-        with st.form(f"update_{selected}"):
-            status = st.selectbox("Status", ["Open", "Closed"], int(row["status"] == "Closed"))
-            gross = st.number_input("P&L before fees (USD)", value=num(row["net_pnl"], -old_fees) + old_fees, step=1.0)
-            fees = st.number_input("Fees / commissions (USD)", value=old_fees, step=0.1)
-            mae = st.number_input("MAE (R)", 0.0, value=num(row["mae_r"], 0.0), step=0.1)
-            mfe = st.number_input("MFE (R)", 0.0, value=num(row["mfe_r"], 0.0), step=0.1)
-            grades = ["A", "B", "F"]
-            grade = st.selectbox("Execution grade", grades, grades.index(row["execution_grade"]) if row["execution_grade"] in grades else 1)
-            notes_text = st.text_input("Notes", "" if pd.isna(row["notes"]) else str(row["notes"]))
-            update = st.form_submit_button("Save trade update", type="primary")
-        if update:
-            net = gross - fees if status == "Closed" else None
-            risk = num(row["initial_risk_usd"])
-            changes = {"status": status, "fees": fees, "net_pnl": net, "mae_r": mae or None, "mfe_r": mfe or None,
-                       "r_multiple": net / risk if net is not None and risk else None,
-                       "execution_grade": grade, "notes": notes_text}
-            for key, value in changes.items():
-                df.at[idx, key] = value
-            save_trades(df)
-            st.session_state.flash = [("success", "Trade updated.")]
-            st.rerun()
+        st.markdown("### Edit or delete an entry")
+        grades = ["A", "B", "F"]
+        for idx, row in df.iloc[::-1].iterrows():
+            k = f"{row['trade_id']}_{idx}"
+            title = (f"{row['trade_date']} {row['trade_time']} • {row['instrument']} {row['direction']} • "
+                     f"{row['status']} • {money(num(row['net_pnl']))}")
+            with st.expander(title), st.form(f"form_{k}"):
+                old_fees = num(row["fees"], 0.0)
+                status = st.selectbox("Status", ["Open", "Closed"], int(row["status"] == "Closed"), key=f"status_{k}")
+                gross = st.number_input("P&L before fees (USD)", value=num(row["net_pnl"], -old_fees) + old_fees, step=1.0, key=f"gross_{k}")
+                fees = st.number_input("Fees / commissions (USD)", value=old_fees, step=0.1, key=f"fees_{k}")
+                mae = st.number_input("MAE (R)", 0.0, value=num(row["mae_r"], 0.0), step=0.1, key=f"mae_{k}")
+                mfe = st.number_input("MFE (R)", 0.0, value=num(row["mfe_r"], 0.0), step=0.1, key=f"mfe_{k}")
+                grade = st.selectbox("Execution grade", grades, grades.index(row["execution_grade"]) if row["execution_grade"] in grades else 1, key=f"grade_{k}")
+                notes_text = st.text_input("Notes", "" if pd.isna(row["notes"]) else str(row["notes"]), key=f"notes_{k}")
+                confirm = st.checkbox("Tick to confirm deletion (cannot be undone)", key=f"confirm_{k}")
+                a, b = st.columns(2)
+                update = a.form_submit_button("💾 Save changes", type="primary", width="stretch", key=f"save_{k}")
+                delete = b.form_submit_button("🗑 Delete entry", width="stretch", key=f"delete_{k}")
+            if delete:
+                if confirm:
+                    save_trades(df.drop(index=idx).reset_index(drop=True))
+                    st.session_state.flash = [("success", "Trade deleted.")]
+                    st.rerun()
+                st.error("Tick the confirmation box in that entry, then press Delete again.")
+            if update:
+                net = gross - fees if status == "Closed" else None
+                risk = num(row["initial_risk_usd"])
+                changes = {"status": status, "fees": fees, "net_pnl": net, "mae_r": mae or None, "mfe_r": mfe or None,
+                           "r_multiple": net / risk if net is not None and risk else None,
+                           "execution_grade": grade, "notes": notes_text}
+                for key, value in changes.items():
+                    df.at[idx, key] = value
+                save_trades(df)
+                st.session_state.flash = [("success", "Trade updated.")]
+                st.rerun()
 
 # ---------------- Reports ----------------
 else:
