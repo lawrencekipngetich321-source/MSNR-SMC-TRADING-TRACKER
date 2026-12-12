@@ -264,52 +264,74 @@ if page == "Home":
         except (KeyError, TypeError, ValueError):
             return fallback
 
+    st.markdown("#### Position plan: TP1 at 1:3, TP2 at 1:5")
+    a, b, d = st.columns(3)
+    instrument = a.text_input("Instrument / symbol", str(ocr.get("instrument", ""))).strip().upper()
+    direction = a.selectbox("Direction", ["Long", "Short"], int(ocr.get("direction") == "Short"))
+    mult = a.number_input("Value per 1.0 price move per lot (USD)", 0.0,
+                          value=MULTIPLIERS.get(instrument, 1.0), help="Gold is 100. Confirm with your broker.")
+    entry = b.number_input("Entry price", 0.0, value=max(num(ocr.get("entry"), 0.0), 0.0), format="%.3f")
+    stop = b.number_input("Stop-loss price", 0.0, value=max(num(ocr.get("stop"), 0.0), 0.0), format="%.3f")
+    account = b.number_input("Account size (USD)", 0.0, value=10000.0, step=100.0)
+    lot = d.number_input("Lot size per position", 0.01, value=0.01, step=0.01, format="%.2f")
+    count1 = d.number_input("Positions for TP1 (1:3)", 0, 100, 1)
+    count2 = d.number_input("Positions for TP2 (1:5)", 0, 100, 1)
+
+    sign = 1 if direction == "Long" else -1
+    move = (entry - stop) * sign
+    positions = count1 + count2
+    valid = entry > 0 and stop > 0 and move > 0
+    if valid:
+        tp1, tp2 = entry + sign * 3 * move, entry + sign * 5 * move
+        each = move * lot * mult  # risk of one position
+        risk, reward = each * positions, each * (3 * count1 + 5 * count2)
+        m = st.columns(4)
+        m[0].metric("TP1 price", f"{tp1:,.3f}")
+        m[1].metric("TP2 price", f"{tp2:,.3f}")
+        m[2].metric("Total risk", money(risk), f"{risk / account:.2%} of account" if account else None, delta_color="off")
+        m[3].metric("Profit if both targets hit", money(reward))
+        if instrument == "XAUUSD":
+            # 1 pip = 0.01 price move = $0.01 on 0.01 lot
+            pips = move / 0.01
+            st.info(f"Gold: {money(lot * mult * 0.01)} per pip on {lot:.2f} lot. Stop {pips:,.0f} pips ({money(each)}), "
+                    f"TP1 {3 * pips:,.0f} pips ({money(3 * each)}), TP2 {5 * pips:,.0f} pips ({money(5 * each)}) per position.")
+    elif entry > 0 and stop > 0:
+        st.error("The stop-loss is on the wrong side of entry for this direction.")
+
     with st.form("trade_entry_form"):
         a, b, d = st.columns(3)
         trade_date = a.date_input("Trade date", parsed(date, "date", now.date()))
         trade_time = a.time_input("Trade time", parsed(time, "time", now.time()), step=300)
-        instrument = a.text_input("Instrument / symbol", str(ocr.get("instrument", "")))
-        direction = b.selectbox("Direction", ["Long", "Short"], int(ocr.get("direction") == "Short"))
         status = b.selectbox("Position status", ["Open", "Closed"], int("outcome_hint" in ocr))
         setup = b.text_input("MSNR-SMC setup / model", placeholder="e.g. sweep + displacement + FVG")
-        positions = d.number_input("Total open positions after this entry", 0, 100, 1)
         grade = d.selectbox("Execution grade", ["A", "B", "F"])
         notes_text = d.text_input("Trade notes / rule adherence")
-        a, b, d = st.columns(3)
-        entry = a.number_input("Entry price", 0.0, value=max(num(ocr.get("entry"), 0.0), 0.0), format="%.5f")
-        stop = a.number_input("Stop-loss price", 0.0, value=max(num(ocr.get("stop"), 0.0), 0.0), format="%.5f")
-        target = a.number_input("Take-profit price", 0.0, value=max(num(ocr.get("target"), 0.0), 0.0), format="%.5f")
-        account = b.number_input("Account size", 0.0, value=10000.0, step=100.0)
-        risk_pct = b.number_input("Planned account risk (%)", 0.0, 100.0, 1.0, 0.1)
-        lot = b.number_input("Lot size (0 = size from risk %)", 0.0, value=0.0, format="%.3f")
-        mult = d.number_input("Value per 1.0 price move per lot (USD)", 0.0,
-                              value=MULTIPLIERS.get(ocr.get("instrument"), 1.0), help="Confirm with your broker.")
-        fees = d.number_input("Commissions / fees (USD)", 0.0, value=0.0, step=0.1)
-        gross = d.number_input("P&L before fees (0 = estimate from chart outcome)", value=0.0, step=1.0)
         a, b = st.columns(2)
+        fees = a.number_input("Commissions / fees (USD)", 0.0, value=0.0, step=0.1)
+        gross = b.number_input("P&L before fees (0 = estimate from chart outcome)", value=0.0, step=1.0)
         mae = a.number_input("MAE (R)", 0.0, value=0.0, step=0.1)
         mfe = b.number_input("MFE (R)", 0.0, value=0.0, step=0.1)
         submitted = st.form_submit_button("＋ Save trade to journal", type="primary", width="stretch")
 
     if submitted:
-        sign = 1 if direction == "Long" else -1
-        risk_move, reward_move = (entry - stop) * sign, (target - entry) * sign
-        if not instrument.strip():
+        if not instrument:
             st.error("Enter the instrument / symbol.")
-        elif min(entry, stop, target) <= 0 or risk_move <= 0 or reward_move <= 0:
-            st.error("Check entry, stop-loss and take-profit: they must be positive and match the direction.")
-        elif mult <= 0 or (lot <= 0 and account * risk_pct <= 0):
-            st.error("Enter a contract value, plus a lot size or an account size and risk %.")
+        elif not valid or positions == 0 or mult <= 0:
+            st.error("Check entry and stop-loss, the contract value, and use at least one position.")
         else:
-            lot = lot or account * risk_pct / 100 / (risk_move * mult)
-            risk, reward = risk_move * lot * mult, reward_move * lot * mult
             if gross == 0:
-                gross = {"stop": -risk, "target": reward}.get(ocr.get("outcome_hint"), 0.0)
+                hint = ocr.get("outcome_hint")
+                if hint == "stop":
+                    gross = -risk
+                elif hint == "target" and num(ocr.get("rr"), 0) >= 4.95:  # chart target reaches 1:5
+                    gross = reward
             net = gross - fees if status == "Closed" else None
             row = [f"MSNR-{datetime.now():%Y%m%d-%H%M%S-%f}", trade_date.isoformat(), trade_time.strftime("%H:%M:%S"),
-                   instrument.strip().upper(), setup, direction, status, entry, stop, target, account, risk_pct, lot,
-                   mult, positions, risk, reward, reward_move / risk_move, net, fees,
-                   None if net is None else net / risk, None, mae or None, mfe or None, grade, notes_text,
+                   instrument, setup, direction, status, entry, stop, tp2 if count2 else tp1, account,
+                   risk / account * 100 if account else 0, lot * positions,
+                   mult, positions, risk, reward, reward / risk, net, fees,
+                   None if net is None else net / risk, None, mae or None, mfe or None, grade,
+                   f"{notes_text} | TP1 x{count1} @ {tp1:.3f}; TP2 x{count2} @ {tp2:.3f}",
                    source, datetime.now().isoformat(timespec="seconds")]
             save_trades(pd.concat([df, pd.DataFrame([row], columns=COLUMNS, dtype=object)], ignore_index=True))
             used = risk / account * 100 if account else 0
